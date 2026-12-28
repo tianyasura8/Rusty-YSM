@@ -56,6 +56,13 @@ bindings = [
 ]
 
 [[injection]]
+id = "modernysm-reset"
+kind = "HEAD"
+target = "horizon_client::game::remote::Game<'_>::leave_server"
+helper = "modernysm_reset.rs"
+bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+
+[[injection]]
 id = "pack-update"
 kind = "HEAD"
 target = "horizon_client::game::perspective::Game<'_>::tick_player_model"

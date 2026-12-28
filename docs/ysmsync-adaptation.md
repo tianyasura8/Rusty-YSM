@@ -227,7 +227,8 @@ Horizon payload 通道
 - 出站帧：`switch_model_frame`（C2S 5 明文：UTF modelId、UTF textureId）；`play_animation_frame`（C2S 7：VarInt 片段序号、UTF category、可选 VarInt entityId，普通玩家省略）；版本上报（52）沿用 P3。
 - `runtime.rs`：`MODERN_MODELS`（entity→`Loaded`）、`MODERN_TEXTURE`、脏标记三个 thread-local；选择/`ModelReady` 事件经 `loaded_from_bundle` 装配远端实体模型（远端身体不保留第一人称手臂，片段集暂缓），`misc/` 皮肤模型与 disabled 选择移除槽位；`modernysm_update` 把缓存纹理写入 `openysm/modernysm` 图集槽；`render` 在云端桥之前优先咨询 ModernYSM 槽；`sync_players` 清理离开实体；`modernysm_reset` 同时清空模型槽与纹理。
 - `pack_tick.rs` 每 tick 调用 `modernysm_update`；`texture.rs` 预留 ModernYSM 纹理图集槽。
-- 单测：状态包动画解析（带/不带标志位）、选模与动画帧编码往返；engine crate 75 通过，唯一既有失败仍为 `numeric_animation_interpolates`，clippy 干净。
+- `modernysm_reset.rs` HEAD 注入 `remote::Game::leave_server`，退服/回标题时清空会话、模型槽与纹理。
+- 单测：状态包动画解析（带/不带标志位）、选模与动画帧编码往返；engine crate 75 通过，唯一既有失败仍为 `numeric_animation_interpolates`，clippy 干净；staged Horizon 客户端 `cargo check` 通过（会话/选择事件先收集成自有数据再装配，避免缓存 bundle 借用与会话守卫冲突；engine 重新导出 `Session/Selection/SessionEvent/PlayerState`）。
 - 待 P5：`PlayerState` 的 health/food/flying/输入标志与 Molang 变量映射到 `motion`/`display_state`；实体 id↔Horizon mob id 真机对齐；片段播放（clip）随服务端动画触发；未实现的 3、6/8/9/15–19、22/23、70–74 包安全忽略。
 
 ### P5 联机联调与边界

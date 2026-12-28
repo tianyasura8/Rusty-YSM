@@ -232,24 +232,35 @@ pub fn modernysm_receive(raw: &[u8]) -> Vec<Vec<u8>> {
                 return Vec::new();
             }
         };
+        // Collect owned event data first; the bundle borrow inside `ModelReady`
+        // must end before the session guard is used to install a model.
+        let mut pending_selections: Vec<openysm_runtime::modernysm::Selection> = Vec::new();
+        let mut ready_models: Vec<String> = Vec::new();
         for event in events {
             match event {
                 openysm_runtime::modernysm::SessionEvent::Selection(selection) => {
-                    install_modern_model(&session, &selection)
+                    pending_selections.push(selection);
                 }
                 openysm_runtime::modernysm::SessionEvent::ModelReady { entry, .. } => {
-                    if let Some(selection) = session
-                        .selections()
-                        .values()
-                        .find(|selection| selection.model_id == entry.model_id)
-                    {
-                        install_modern_model(&session, selection);
-                    }
+                    ready_models.push(entry.model_id);
                 }
                 openysm_runtime::modernysm::SessionEvent::ModelRejected { hash1, hash2, error } => {
                     eprintln!("[openysm] model {hash1}/{hash2} rejected: {error}")
                 }
                 _ => {}
+            }
+        }
+        for selection in &pending_selections {
+            install_modern_model(&*session, selection);
+        }
+        for model_id in ready_models {
+            if let Some(selection) = session
+                .selections()
+                .values()
+                .find(|selection| selection.model_id == model_id)
+                .cloned()
+            {
+                install_modern_model(&*session, &selection);
             }
         }
         let mut outbound = Vec::new();
@@ -277,8 +288,8 @@ pub fn modernysm_update(atlas: &mut crate::hud::HudAtlas) -> Vec<crate::font::Pa
     if atlas.sprites.contains_key(MODERN_LIVE) {
         return Vec::new();
     }
-    let texture = MODERN_TEXTURE.with(|state| state.borrow());
-    let Some(texture) = texture.as_ref() else { return Vec::new() };
+    let texture = MODERN_TEXTURE.with(|state| state.borrow().clone());
+    let Some(texture) = texture else { return Vec::new() };
     let Some(slot) = atlas.sprites.get(MODERN_SLOT).copied() else {
         return Vec::new();
     };
@@ -450,6 +461,7 @@ const PACK_SLOT: &str = "openysm/pack";
 /// Present only while the slot holds the selected texture. The body and arms
 /// draw with it, so a rebuilt atlas keeps Horizon's own player until the upload.
 const PACK_LIVE: &str = "openysm/pack_live";
+#[derive(Clone)]
 struct PackTexture { width: u32, height: u32, rgba: Vec<u8> }
 type BuiltPack = (Loaded,[Option<(openysm_runtime::Model,u32)>;2],Option<PackTexture>,openysm_runtime::bundle::ModelBundle);
 /// A model pack read by the engine: a directory or a ZIP with `ysm.json`.

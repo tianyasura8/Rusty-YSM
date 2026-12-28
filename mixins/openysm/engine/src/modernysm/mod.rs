@@ -11,6 +11,8 @@ pub mod crypt;
 pub mod decoder;
 pub mod session;
 
+pub use session::{PlayerState, Selection, Session, SessionEvent};
+
 /// Plugin channel name, hardcoded by the official 2.6.0 client.
 pub const CHANNEL: &str = "yes_steve_model:2_6_0";
 

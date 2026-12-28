@@ -1,8 +1,6 @@
-//! Routes ModernYSM channel payloads between the Horizon game session and the
-//! runtime session state machine. Only `yes_steve_model:2_6_0` CustomPayload
-//! packets are inspected; every other packet falls through untouched.
-use openysm_runtime::modernysm;
-
+// Routes ModernYSM channel payloads between the Horizon game session and the
+// runtime session state machine. Only `yes_steve_model:2_6_0` CustomPayload
+// packets are inspected; every other packet falls through untouched.
 fn modernysm_packet(
     game: &mut crate::game::Game<'_>,
     packet: &horizon_protocol::packets::play::Clientbound,
@@ -10,7 +8,7 @@ fn modernysm_packet(
     let horizon_protocol::packets::play::Clientbound::CustomPayload(payload) = packet else {
         return;
     };
-    if payload.channel != modernysm::CHANNEL {
+    if payload.channel != openysm_runtime::modernysm::CHANNEL {
         return;
     }
 
@@ -18,7 +16,7 @@ fn modernysm_packet(
     for frame in frames {
         game.send(horizon_protocol::packets::play::Serverbound::CustomPayload(
             horizon_protocol::packets::configuration::CustomPayload {
-                channel: modernysm::CHANNEL.to_string(),
+                channel: openysm_runtime::modernysm::CHANNEL.to_string(),
                 data: frame,
             },
         ));
