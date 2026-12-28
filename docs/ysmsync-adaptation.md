@@ -234,6 +234,8 @@ Horizon payload 通道
 ### P5 联机联调与边界
 - 对接真实 Paper/Leaf 26.2 服务端；核对 entityId↔mob id、超时重连、目录变更重同步、限速分块、授权模型与错误回退。
 - 记录与 OpenYSM 官方客户端的行为差异（控制器、音效、粒子、手臂动画等 RustYSM 既有限制）。
+- VM 实测记录：staged 客户端二进制编译链接成功（openysm engine 已接入），无独显时 llvmpipe 软光栅可走完渲染管线；本机缺少 `horizon-prepare` 生成的 prepared vanilla resources（facts.json、block-tags.json、注册表导出与 vanilla 资源包），且仅有 Java 11 JRE、无 JDK，启动在资源版本校验阶段停止，尚未进入登录与 play 阶段。离线 mock 服务端用例覆盖握手→Pong→目录→模型请求→选模→状态包；engine 76 通过，唯一既有失败为 `numeric_animation_interpolates`（动画插值快照，与本次适配无关）。
+- 待真机前置条件：在已通过官方启动器准备资源、或运行过 `horizon-prepare` 的桌面环境启动客户端；先确认服务端协议版本与 Horizon 26.3 兼容、online-mode 配置正确，以及 `yes_steve_model:2_6_0` CustomPayload 通道在服务端与反代链路上放行。
 
 ## 6. 待确认项
 
