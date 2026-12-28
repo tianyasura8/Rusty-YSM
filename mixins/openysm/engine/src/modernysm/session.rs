@@ -682,4 +682,110 @@ mod tests {
         assert!(session.selection(42).is_none());
         assert!(session.pong_frame().is_none());
     }
+
+    #[test]
+    fn mock_server_drives_handshake_catalog_request_selection_and_state() {
+        // Server side: public-key exchange, then it keeps the returned key1.
+        let mut begin_inner = Writer::new();
+        begin_inner.write_garbage_header(&garbage());
+        begin_inner.write_u8(super::super::inner::PUBLIC_KEY_EXCHANGE);
+        let begin = crypt::packet_encrypt(&begin_inner.into_vec(), &crypt::PUBLIC_KEY, true);
+        let key1 = begin.next_key.expect("server handshake next key");
+        let mut begin_frame = Vec::new();
+        begin_frame.push(super::super::packets::S2C_MODEL_SYNC_PAYLOAD);
+        begin_frame.extend(begin.data);
+
+        let mut session = Session::default();
+        let events = session
+            .handle_payload(&wrap(&begin_frame), &Default::default())
+            .unwrap();
+        assert!(matches!(events.as_slice(), [SessionEvent::Handshake]));
+
+        // Client pong carries the server's next key in its trailing plaintext.
+        let pong = session.pong_frame().expect("first pong frame");
+        let pong_plain = crypt::packet_decrypt(&pong[1..], &key1).unwrap();
+        let client_next: [u8; crypt::KEY_LENGTH] = pong_plain
+            [pong_plain.len() - crypt::KEY_LENGTH..]
+            .try_into()
+            .unwrap();
+
+        // Server replies with the catalog encrypted to that next key.
+        let server_key = crypt::next_session_key();
+        let client_key = crypt::client_key();
+        let model_id = "mock:skeleton";
+        let (hash1, hash2) = crypt::calculate_model_hashes(model_id, &server_key);
+        let entry = CatalogEntry {
+            hash1,
+            hash2,
+            model_id: model_id.into(),
+            is_auth: false,
+            is_custom_skin_model: false,
+            version: 32,
+        };
+        let catalog_bytes = Catalog::encode(
+            0,
+            &server_key,
+            &client_key,
+            std::slice::from_ref(&entry),
+            &[],
+            &garbage(),
+        );
+        let catalog_encrypted = crypt::packet_encrypt(&catalog_bytes, &client_next, false);
+        let mut catalog_frame = Vec::new();
+        catalog_frame.push(super::super::packets::S2C_MODEL_SYNC_PAYLOAD);
+        catalog_frame.extend(catalog_encrypted.data);
+        let events = session
+            .handle_payload(&wrap(&catalog_frame), &Default::default())
+            .unwrap();
+        assert!(matches!(events.as_slice(), [SessionEvent::Catalog(_)]));
+
+        // Client request is encrypted with key1 and the server can decode it.
+        let request = session
+            .request_frame(&ModelRequest {
+                pairs: vec![(hash1, hash2)],
+            })
+            .expect("model request frame");
+        let request_plain = crypt::packet_decrypt(&request[1..], &key1).unwrap();
+        let decoded_request = ModelRequest::decode(&request_plain).unwrap();
+        assert_eq!(decoded_request.pairs, vec![(hash1, hash2)]);
+
+        // Plaintext selection packet reaches the session registry.
+        let mut selection = Writer::new();
+        selection.write_u8(super::super::packets::S2C_SET_MODEL_AND_TEXTURE);
+        selection.write_var_int(150);
+        selection.write_utf(model_id);
+        selection.write_utf("default");
+        selection.write_bool(false);
+        selection.write_var_int(150);
+        selection.write_i16_be(0);
+        let events = session
+            .handle_payload(&wrap(&selection.into_vec()), &Default::default())
+            .unwrap();
+        assert!(matches!(events.as_slice(), [SessionEvent::Selection(_)]));
+        let stored = session.selection(150).unwrap();
+        assert_eq!(stored.model_id, model_id);
+        assert_eq!(stored.texture_id, "default");
+        assert!(!stored.disabled);
+
+        // State packet with an animation name is stored as well.
+        let mut state = Writer::new();
+        state.write_u8(super::super::packets::S2C_SYNC_PLAYER_STATE);
+        state.write_var_int(150);
+        state.write_i16_be(FLAG_MODEL_SWITCH);
+        state.write_utf("wave");
+        let events = session
+            .handle_payload(&wrap(&state.into_vec()), &Default::default())
+            .unwrap();
+        assert!(matches!(events.as_slice(), [SessionEvent::StateNote(_)]));
+        assert_eq!(session.state(150).unwrap().animation.as_deref(), Some("wave"));
+
+        // Version report stays plaintext and uses the channel version.
+        let report = Session::version_report_frame();
+        let mut reader = Reader::new(&report);
+        assert_eq!(
+            reader.read_u8().unwrap(),
+            super::super::packets::C2S_VERSION_CHECK
+        );
+        assert_eq!(reader.read_utf().unwrap(), super::super::VERSION);
+    }
 }
