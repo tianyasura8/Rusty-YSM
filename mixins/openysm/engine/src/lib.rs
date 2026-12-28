@@ -1,5 +1,6 @@
 //! OpenYSM geometry and animation runtime, independent of Minecraft Java and Horizon.
 pub mod bundle;
+pub mod modernysm;
 pub mod molang;
 pub mod package;
 #[cfg(test)]
@@ -1228,3 +1229,22 @@ mod tests {
     #[test]
     fn states_follow_openysm_priority_order() {
         let names = |s: PlayerState| s.states().into_iter().map(|x| x.0).collect::<Vec<_>>();
+
+        let mixed = PlayerState {
+            dead: true,
+            sprinting: true,
+            on_ground: true,
+            ..Default::default()
+        };
+        assert_eq!(names(mixed), vec!["death", "run", "idle"]);
+
+        let idle = PlayerState::default();
+        assert_eq!(names(idle), vec!["jump", "idle"]);
+
+        let riding = PlayerState {
+            riding: true,
+            ..Default::default()
+        };
+        assert!(names(riding).is_empty());
+    }
+}

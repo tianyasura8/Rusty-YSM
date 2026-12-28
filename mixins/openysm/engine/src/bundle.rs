@@ -101,6 +101,17 @@ impl ModelBundle {
     /// Vehicles, projectiles, animation controllers and sounds in it are not used.
     pub fn from_ysm(file: &[u8], limits: PackageLimits) -> Result<Self, String> {
         let model = ysm_binary::parse(&ysm::decrypt_file(file, limits.max_total_bytes)?)?;
+        Self::from_parsed(model)
+    }
+
+    /// A plain serialized YSM binary model: the decompressed server-cache payload,
+    /// without the encrypted `.ysm` container layer.
+    pub fn from_serialized_model(bytes: &[u8]) -> Result<Self, String> {
+        let model = ysm_binary::parse(bytes)?;
+        Self::from_parsed(model)
+    }
+
+    fn from_parsed(model: ysm_binary::BinaryModel) -> Result<Self, String> {
         let main = model.main.as_ref().ok_or("the .ysm file has no main model")?.bones()?;
         let arm = model.arm.as_ref().map(ysm_binary::Geometry::bones).transpose()?;
         // Validate geometry before publishing a new resource generation.
