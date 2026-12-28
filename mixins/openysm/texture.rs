@@ -4,6 +4,8 @@ fn texture(images: &mut Vec<(String, u32, u32, Vec<u8>)>) {
             images.push((format!("openysm/cloud{i}"),512,512,vec![0;512*512*4]));
         }
     }
+    // Slot for a ModernYSM bundle texture installed from the session cache.
+    images.push(("openysm/modernysm".into(), 512, 512, vec![0; 512 * 512 * 4]));
     // One square slot the runtime writes the selected pack texture into.
     let slot = std::env::var("OPENYSM_PACK_SLOT").ok().and_then(|size|size.parse::<u32>().ok());
     if std::env::var_os("OPENYSM_PACK").is_some() || slot.is_some() {

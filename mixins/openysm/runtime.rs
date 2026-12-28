@@ -141,6 +141,9 @@ pub fn sync_players(players: &std::collections::BTreeMap<u32,String>) {
         });
         *identities = players.clone();
     });
+    MODERN_MODELS.with(|models| {
+        models.borrow_mut().retain(|id, _| players.contains_key(id));
+    });
 }
 pub fn local_player(state: Option<LocalPlayer>) {
     LOCAL.with(|local| local.set(state));
@@ -151,36 +154,109 @@ thread_local! {
         RefCell::new(openysm_runtime::modernysm::Session::default());
 }
 
+/// Atlas slot reserved for a ModernYSM bundle texture; the live copy drawn after upload.
+const MODERN_SLOT: &str = "openysm/modernysm";
+const MODERN_LIVE: &str = "openysm/modernysm_live";
+
+/// Builds a remote-entity [`Loaded`] from a decoded bundle. Remote bodies do
+/// not keep first-person arm groups; the pack animation set stays deferred to
+/// the real-server animation pass.
+fn loaded_from_bundle(
+    bundle: &openysm_runtime::bundle::ModelBundle,
+    texture: Option<&str>,
+) -> Result<(Loaded, Option<PackTexture>), String> {
+    let model = bundle.model()?;
+    let pixels = match bundle.texture_index(texture)? {
+        Some(index) => Some(decode_pack_texture(bundle.texture(index)?)?),
+        None => None,
+    };
+    let texture_slot = if pixels.is_some() {
+        MODERN_LIVE.to_owned()
+    } else {
+        "entity/player/wide/steve".into()
+    };
+    Ok((
+        Loaded {
+            model,
+            clip: None,
+            clips: None,
+            playing: Default::default(),
+            animators: Default::default(),
+            motion: None,
+            display_state: None,
+            texture: texture_slot,
+        },
+        pixels,
+    ))
+}
+
+/// Installs the bundle matching a selection into the per-entity render slot.
+fn install_modern_model(
+    session: &openysm_runtime::modernysm::Session,
+    selection: &openysm_runtime::modernysm::Selection,
+) {
+    let entity = selection.entity as u32;
+    if selection.disabled || selection.skin_model {
+        MODERN_MODELS.with(|models| models.borrow_mut().remove(&entity));
+        return;
+    }
+    let Some(bundle) = session.bundle_for_model(&selection.model_id) else {
+        return;
+    };
+    let texture = if selection.texture_id.is_empty() {
+        None
+    } else {
+        Some(selection.texture_id.as_str())
+    };
+    match loaded_from_bundle(bundle, texture) {
+        Ok((loaded, pixels)) => {
+            if let Some(pixels) = pixels {
+                MODERN_TEXTURE.with(|state| *state.borrow_mut() = Some(pixels));
+                MODERN_DIRTY.with(|state| *state.borrow_mut() = true);
+            }
+            MODERN_MODELS.with(|models| models.borrow_mut().insert(entity, loaded));
+        }
+        Err(error) => eprintln!("[openysm] ModernYSM model rejected: {error}"),
+    }
+}
+
 /// Feeds one wrapped channel payload into the ModernYSM session and returns
 /// outbound frames the game layer should send back to the server.
 pub fn modernysm_receive(raw: &[u8]) -> Vec<Vec<u8>> {
     MODERN.with(|state| {
         let mut session = state.borrow_mut();
-        match session.handle_payload(raw, &Default::default()) {
-            Ok(events) => {
-                // Selections and bundles remain in the session for the render
-                // stage; rejected caches are surfaced here as diagnostics.
-                for event in events {
-                    if let openysm_runtime::modernysm::SessionEvent::ModelRejected {
-                        hash1,
-                        hash2,
-                        error,
-                    } = event
-                    {
-                        eprintln!("[openysm] model {hash1}/{hash2} rejected: {error}");
-                    }
-                }
-                let mut outbound = Vec::new();
-                if let Some(frame) = session.pong_frame() {
-                    outbound.push(frame);
-                }
-                outbound
-            }
+        let events = match session.handle_payload(raw, &Default::default()) {
+            Ok(events) => events,
             Err(error) => {
                 eprintln!("[openysm] ModernYSM packet rejected: {error}");
-                Vec::new()
+                return Vec::new();
+            }
+        };
+        for event in events {
+            match event {
+                openysm_runtime::modernysm::SessionEvent::Selection(selection) => {
+                    install_modern_model(&session, &selection)
+                }
+                openysm_runtime::modernysm::SessionEvent::ModelReady { entry, .. } => {
+                    if let Some(selection) = session
+                        .selections()
+                        .values()
+                        .find(|selection| selection.model_id == entry.model_id)
+                    {
+                        install_modern_model(&session, selection);
+                    }
+                }
+                openysm_runtime::modernysm::SessionEvent::ModelRejected { hash1, hash2, error } => {
+                    eprintln!("[openysm] model {hash1}/{hash2} rejected: {error}")
+                }
+                _ => {}
             }
         }
+        let mut outbound = Vec::new();
+        if let Some(frame) = session.pong_frame() {
+            outbound.push(frame);
+        }
+        outbound
     })
 }
 
@@ -189,9 +265,53 @@ pub fn modernysm_selection(entity: i32) -> Option<openysm_runtime::modernysm::Se
     MODERN.with(|state| state.borrow().selection(entity).cloned())
 }
 
-/// Clears session keys, catalog, in-flight chunks, bundles and selections.
+/// Writes the ModernYSM bundle texture into its atlas slot; returns GPU patches.
+pub fn modernysm_update(atlas: &mut crate::hud::HudAtlas) -> Vec<crate::font::Patch> {
+    MODERN_DIRTY.with(|dirty| {
+        let mut dirty = dirty.borrow_mut();
+        if *dirty {
+            atlas.sprites.remove(MODERN_LIVE);
+            *dirty = false;
+        }
+    });
+    if atlas.sprites.contains_key(MODERN_LIVE) {
+        return Vec::new();
+    }
+    let texture = MODERN_TEXTURE.with(|state| state.borrow());
+    let Some(texture) = texture.as_ref() else { return Vec::new() };
+    let Some(slot) = atlas.sprites.get(MODERN_SLOT).copied() else {
+        return Vec::new();
+    };
+    if texture.width > slot.w || texture.height > slot.h {
+        eprintln!(
+            "[openysm] ModernYSM texture {}x{} exceeds the {}x{} slot",
+            texture.width, texture.height, slot.w, slot.h
+        );
+        MODERN_TEXTURE.with(|state| *state.borrow_mut() = None);
+        return Vec::new();
+    }
+    let mut rect = slot;
+    rect.u1 = rect.u0 + texture.width as f32 / atlas.width as f32;
+    rect.v1 = rect.v0 + texture.height as f32 / atlas.height as f32;
+    rect.w = texture.width;
+    rect.h = texture.height;
+    atlas.sprites.insert(MODERN_LIVE.into(), rect);
+    vec![crate::font::Patch {
+        x: (slot.u0 * atlas.width as f32).round() as u32,
+        y: (slot.v0 * atlas.height as f32).round() as u32,
+        width: texture.width,
+        height: texture.height,
+        rgba: texture.rgba.clone(),
+    }]
+}
+
+/// Clears session keys, catalog, in-flight chunks, bundles, selections and
+/// installed remote models. Called on disconnect, dimension change or server switch.
 pub fn modernysm_reset() {
     MODERN.with(|state| state.borrow_mut().reset());
+    MODERN_MODELS.with(|models| models.borrow_mut().clear());
+    MODERN_TEXTURE.with(|state| *state.borrow_mut() = None);
+    MODERN_DIRTY.with(|state| *state.borrow_mut() = false);
 }
 fn load_clips(path: &std::path::Path) -> Option<openysm_runtime::ClipSet> {
     let result = std::fs::read(path).map_err(|e|e.to_string()).and_then(|bytes| {
@@ -259,6 +379,10 @@ thread_local! {
     static MODEL: RefCell<Option<Loaded>> = RefCell::new(load());
     static PLAYER_IDENTITIES: RefCell<std::collections::BTreeMap<u32,String>> = RefCell::new(Default::default());
     static PACK: RefCell<PackState> = RefCell::new(PackState::default());
+    // ModernYSM remote-entity models installed straight from the session bundles.
+    static MODERN_MODELS: RefCell<std::collections::HashMap<u32, Loaded>> = RefCell::new(Default::default());
+    static MODERN_TEXTURE: RefCell<Option<PackTexture>> = RefCell::new(Default::default());
+    static MODERN_DIRTY: RefCell<bool> = RefCell::new(false);
     // Index 0 is the right arm. The mask selects one part group of a shared model.
     static ARMS: RefCell<[Option<(openysm_runtime::Model,u32)>;2]> = RefCell::new([
         load_arm("OPENYSM_RIGHT_ARM",2), load_arm("OPENYSM_LEFT_ARM",1)
@@ -621,6 +745,14 @@ fn load() -> Option<Loaded> {
 pub fn render(m: &crate::mobs::Mob, alpha: f32, base: glam::Mat4,
               atlas: crate::mobs::render::Atlas<'_>, light: u32,
               out: &mut Vec<crate::mesher::Vertex>) -> bool {
+    let has_modern = MODERN_MODELS.with(|models| models.borrow().contains_key(&m.id));
+    if has_modern {
+        return MODERN_MODELS.with(|models| {
+            let mut models = models.borrow_mut();
+            let Some(loaded) = models.get_mut(&m.id) else { return false };
+            draw_loaded(loaded, m, alpha, base, atlas, light, out)
+        });
+    }
     if std::env::var_os("SPM_BRIDGE_DIR").is_some() {
         return CLOUD.with(|cloud| {
             let mut cloud = cloud.borrow_mut();

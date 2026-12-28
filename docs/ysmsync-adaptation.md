@@ -222,10 +222,13 @@ Horizon payload 通道
 - 待联调补齐：选择事件映射进 `CLOUD.models` 的 `Loaded` 槽位与图集纹理槽；entityId↔Horizon mob id 对齐；真实缓存 happy-path fixture；`handle_packet` 注入的绑定类型待 Horizon staged check 编译确认。
 - 验收（待 P5 真机）：mock 服务端推送目录/分块/选择包后远端 mob 显示模型；断连/退服状态清理正确。
 
-### P4 动画与状态同步
-- S2C 21 动画标志切换额外片段；flying/health/food/输入/Molang 变量映射到 `motion`/`display_state` 或 `PlayerState`。
-- C2S 5/7/52 上行帧按协议编码（本地选模、动画触发、版本上报）。
-- 验收：模型切换与 Z 触发动画在其他玩家视角同步；未实现的 6/8/9/16/18/19/22/23/70–74 包被安全忽略。
+### P4 状态包解析、上行帧与远端模型槽位（已落地，真机联调留 P5）
+- `session.rs`：`PlayerState{entity,flags,animation}`；S2C 21 在 `flags & 2048 (FLAG_MODEL_SWITCH)` 时跟随 UTF 动画名（空串为停止），否则无该字段；`states` 注册表与 `state(entity)` 查询；`entry_by_model_id` / `bundle_for_model` 按模型 id 反查目录条目与缓存。
+- 出站帧：`switch_model_frame`（C2S 5 明文：UTF modelId、UTF textureId）；`play_animation_frame`（C2S 7：VarInt 片段序号、UTF category、可选 VarInt entityId，普通玩家省略）；版本上报（52）沿用 P3。
+- `runtime.rs`：`MODERN_MODELS`（entity→`Loaded`）、`MODERN_TEXTURE`、脏标记三个 thread-local；选择/`ModelReady` 事件经 `loaded_from_bundle` 装配远端实体模型（远端身体不保留第一人称手臂，片段集暂缓），`misc/` 皮肤模型与 disabled 选择移除槽位；`modernysm_update` 把缓存纹理写入 `openysm/modernysm` 图集槽；`render` 在云端桥之前优先咨询 ModernYSM 槽；`sync_players` 清理离开实体；`modernysm_reset` 同时清空模型槽与纹理。
+- `pack_tick.rs` 每 tick 调用 `modernysm_update`；`texture.rs` 预留 ModernYSM 纹理图集槽。
+- 单测：状态包动画解析（带/不带标志位）、选模与动画帧编码往返；engine crate 75 通过，唯一既有失败仍为 `numeric_animation_interpolates`，clippy 干净。
+- 待 P5：`PlayerState` 的 health/food/flying/输入标志与 Molang 变量映射到 `motion`/`display_state`；实体 id↔Horizon mob id 真机对齐；片段播放（clip）随服务端动画触发；未实现的 3、6/8/9/15–19、22/23、70–74 包安全忽略。
 
 ### P5 联机联调与边界
 - 对接真实 Paper/Leaf 26.2 服务端；核对 entityId↔mob id、超时重连、目录变更重同步、限速分块、授权模型与错误回退。

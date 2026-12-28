@@ -34,6 +34,18 @@ pub struct Selection {
     pub skin_model: bool,
 }
 
+/// S2C 21 player-state packet: flags plus the optional model-switch animation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerState {
+    pub entity: i32,
+    pub flags: i16,
+    /// Animation name when `flags & FLAG_MODEL_SWITCH`; empty means stop.
+    pub animation: Option<String>,
+}
+
+/// Flag bit carried by S2C 21: a model-switch animation follows the flags.
+pub const FLAG_MODEL_SWITCH: i16 = 2048;
+
 /// Something the runtime layer should react to after processing one packet.
 pub enum SessionEvent<'a> {
     /// Public-key exchange (inner 01) completed; the session key1 is set.
@@ -55,8 +67,8 @@ pub enum SessionEvent<'a> {
     },
     /// A set-model-and-texture packet (outer 4) was decoded.
     Selection(Selection),
-    /// A player-state packet (outer 21); motion/state mapping belongs to a later stage.
-    StateNote { entity: i32, flags: i16 },
+    /// A player-state packet (outer 21).
+    StateNote(PlayerState),
     /// The server reported its protocol version.
     Version(String),
 }
@@ -73,6 +85,7 @@ pub struct Session {
     reassembler: ChunkReassembler,
     bundles: HashMap<(u64, u64), ModelBundle>,
     selections: HashMap<i32, Selection>,
+    states: HashMap<i32, PlayerState>,
     /// Whether the pong frame was already sent for this handshake.
     pong_sent: bool,
 }
@@ -94,6 +107,7 @@ impl Session {
             reassembler: ChunkReassembler::new(),
             bundles: HashMap::new(),
             selections: HashMap::new(),
+            states: HashMap::new(),
             pong_sent: false,
         }
     }
@@ -136,7 +150,18 @@ impl Session {
                 let mut reader = Reader::new(rest);
                 let entity = reader.read_var_int()?;
                 let flags = reader.read_i16_be()?;
-                Ok(vec![SessionEvent::StateNote { entity, flags }])
+                let animation = if flags & FLAG_MODEL_SWITCH != 0 {
+                    Some(reader.read_utf()?)
+                } else {
+                    None
+                };
+                let state = PlayerState {
+                    entity,
+                    flags,
+                    animation,
+                };
+                self.states.insert(entity, state.clone());
+                Ok(vec![SessionEvent::StateNote(state)])
             }
             _ => Ok(Vec::new()),
         }
@@ -308,14 +333,63 @@ impl Session {
         writer.into_vec()
     }
 
+    /// Builds the plaintext model-switch frame (C2S 5): model id then texture id.
+    pub fn switch_model_frame(model_id: &str, texture_id: &str) -> Vec<u8> {
+        let mut writer = Writer::new();
+        writer.write_u8(super::packets::C2S_REQUEST_SWITCH_MODEL);
+        writer.write_utf(model_id);
+        writer.write_utf(texture_id);
+        writer.into_vec()
+    }
+
+    /// Builds the plaintext animation frame (C2S 7): clip index, category and
+    /// optional entity id; omit the entity id for ordinary players.
+    pub fn play_animation_frame(
+        animation_index: i32,
+        category: &str,
+        entity: Option<i32>,
+    ) -> Vec<u8> {
+        let mut writer = Writer::new();
+        writer.write_u8(super::packets::C2S_PLAY_ANIMATION);
+        writer.write_var_int(animation_index);
+        writer.write_utf(category);
+        if let Some(entity) = entity {
+            writer.write_var_int(entity);
+        }
+        writer.into_vec()
+    }
+
     /// A stored selection for an entity, if present.
     pub fn selection(&self, entity: i32) -> Option<&Selection> {
         self.selections.get(&entity)
     }
 
+    /// All stored selections, for runtime-side install matching.
+    pub fn selections(&self) -> &HashMap<i32, Selection> {
+        &self.selections
+    }
+
     /// A decoded bundle for a hash pair, if present.
     pub fn bundle(&self, hash1: u64, hash2: u64) -> Option<&ModelBundle> {
         self.bundles.get(&(hash1, hash2))
+    }
+
+    /// Catalog entry matching a model id, if present.
+    pub fn entry_by_model_id(&self, model_id: &str) -> Option<&CatalogEntry> {
+        self.entries
+            .values()
+            .find(|entry| entry.model_id == model_id)
+    }
+
+    /// Decoded bundle for a model id, resolved through the catalog entry.
+    pub fn bundle_for_model(&self, model_id: &str) -> Option<&ModelBundle> {
+        let entry = self.entry_by_model_id(model_id)?;
+        self.bundles.get(&(entry.hash1, entry.hash2))
+    }
+
+    /// A stored player-state packet for an entity, if present.
+    pub fn state(&self, entity: i32) -> Option<&PlayerState> {
+        self.states.get(&entity)
     }
 
     /// A catalog entry for a hash pair, if present.
@@ -338,6 +412,7 @@ impl Session {
         self.reassembler = ChunkReassembler::new();
         self.bundles.clear();
         self.selections.clear();
+        self.states.clear();
         self.pong_sent = false;
     }
 }
@@ -471,23 +546,69 @@ mod tests {
     }
 
     #[test]
-    fn state_note_records_entity_and_flags() {
+    fn state_note_records_entity_flags_and_animation() {
         let mut writer = Writer::new();
         writer.write_u8(super::super::packets::S2C_SYNC_PLAYER_STATE);
         writer.write_var_int(7);
-        writer.write_i16_be(3);
+        writer.write_i16_be(FLAG_MODEL_SWITCH);
+        writer.write_utf("wave");
 
         let mut session = Session::default();
         let events = session
             .handle_payload(&wrap(&writer.into_vec()), &Default::default())
             .unwrap();
-        match events.as_slice() {
-            [SessionEvent::StateNote { entity, flags }] => {
-                assert_eq!(*entity, 7);
-                assert_eq!(*flags, 3);
-            }
-            _other => panic!("unexpected events"),
-        }
+        let SessionEvent::StateNote(state) = &events[0] else {
+            panic!("state note missing")
+        };
+        assert_eq!(state.entity, 7);
+        assert_eq!(state.flags, FLAG_MODEL_SWITCH);
+        assert_eq!(state.animation.as_deref(), Some("wave"));
+        assert_eq!(session.state(7).unwrap().animation.as_deref(), Some("wave"));
+
+        // A packet without the switch flag carries no animation field.
+        let mut plain = Writer::new();
+        plain.write_u8(super::super::packets::S2C_SYNC_PLAYER_STATE);
+        plain.write_var_int(9);
+        plain.write_i16_be(0);
+        let events = session
+            .handle_payload(&wrap(&plain.into_vec()), &Default::default())
+            .unwrap();
+        let SessionEvent::StateNote(no_anim) = &events[0] else {
+            panic!("state note missing")
+        };
+        assert!(no_anim.animation.is_none());
+    }
+
+    #[test]
+    fn outbound_switch_and_animation_frames_match_protocol() {
+        let switch = Session::switch_model_frame("bedwars:skeleton", "default");
+        let mut reader = Reader::new(&switch);
+        assert_eq!(
+            reader.read_u8().unwrap(),
+            super::super::packets::C2S_REQUEST_SWITCH_MODEL
+        );
+        assert_eq!(reader.read_utf().unwrap(), "bedwars:skeleton");
+        assert_eq!(reader.read_utf().unwrap(), "default");
+
+        let anim = Session::play_animation_frame(2, "main", Some(42));
+        let mut reader = Reader::new(&anim);
+        assert_eq!(
+            reader.read_u8().unwrap(),
+            super::super::packets::C2S_PLAY_ANIMATION
+        );
+        assert_eq!(reader.read_var_int().unwrap(), 2);
+        assert_eq!(reader.read_utf().unwrap(), "main");
+        assert_eq!(reader.read_var_int().unwrap(), 42);
+
+        let anim_self = Session::play_animation_frame(2, "main", None);
+        let mut reader = Reader::new(&anim_self);
+        assert_eq!(
+            reader.read_u8().unwrap(),
+            super::super::packets::C2S_PLAY_ANIMATION
+        );
+        assert_eq!(reader.read_var_int().unwrap(), 2);
+        assert_eq!(reader.read_utf().unwrap(), "main");
+        assert_eq!(reader.remaining(), 0);
     }
 
     #[test]

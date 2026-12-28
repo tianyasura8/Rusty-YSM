@@ -7,4 +7,6 @@ fn pack_tick(game: &mut crate::game::Game<'_>) {
     }
     let patches = horizon_client::mobs::render::openysm::pack_update(&mut game.gui.atlas);
     game.map_patches.extend(patches);
+    let patches = horizon_client::mobs::render::openysm::modernysm_update(&mut game.gui.atlas);
+    game.map_patches.extend(patches);
 }
