@@ -46,6 +46,16 @@ helper = "cloud_tick.rs"
 bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
 
 [[injection]]
+id = "modernysm-payload"
+kind = "HEAD"
+target = "horizon_client::game::remote::Game<'_>::handle_packet"
+helper = "modernysm_net.rs"
+bindings = [
+ { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+ { name = "packet", ty = "&horizon_protocol::packets::play::Clientbound", value = "&packet" },
+]
+
+[[injection]]
 id = "pack-update"
 kind = "HEAD"
 target = "horizon_client::game::perspective::Game<'_>::tick_player_model"

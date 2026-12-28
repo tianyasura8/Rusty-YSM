@@ -489,10 +489,10 @@ pub struct EncryptedPacket {
     pub next_key: Option<[u8; KEY_LENGTH]>,
 }
 
-/// Deterministic replacement for the session random key. The P2 network
-/// layer swaps this for the OS secure RNG; the offline tests rely on the
-/// stable bytes.
-fn fallback_next_key() -> [u8; KEY_LENGTH] {
+/// Deterministic replacement for the session random key. The network layer
+/// swaps this for the OS secure RNG; the offline tests rely on the stable
+/// bytes.
+pub fn next_session_key() -> [u8; KEY_LENGTH] {
     let mut mt = Mt::new(SEED_KEY_DERIVATION);
     let mut out = [0u8; KEY_LENGTH];
     let mut i = 0;
@@ -551,7 +551,7 @@ pub fn packet_encrypt(
 ) -> EncryptedPacket {
     let mut full = plain.to_vec();
     let next_key = if append_next_key {
-        let next = fallback_next_key();
+        let next = next_session_key();
         full.extend_from_slice(&next);
         Some(next)
     } else {
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn packet_roundtrip_without_next_key() {
-        let key = fallback_next_key();
+        let key = next_session_key();
         let plain = b"modernysm session payload";
         let encrypted = packet_encrypt(plain, &key, false);
         assert!(encrypted.next_key.is_none());
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn packet_roundtrip_with_next_key() {
-        let key = fallback_next_key();
+        let key = next_session_key();
         let plain = b"hello from the client";
         let encrypted = packet_encrypt(plain, &key, true);
         let next = encrypted.next_key.unwrap();
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn packet_rejects_tampered_ciphertext() {
-        let key = fallback_next_key();
+        let key = next_session_key();
         let plain = b"integrity sensitive payload";
         let encrypted = packet_encrypt(plain, &key, false).data;
 
@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn model_hashes_are_stable_and_distinct() {
-        let key = fallback_next_key();
+        let key = next_session_key();
         let (h1, h2) = calculate_model_hashes("bedwars:skeleton", &key);
         let (again1, again2) = calculate_model_hashes("bedwars:skeleton", &key);
         assert_eq!((h1, h2), (again1, again2));
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn server_cache_transcode_and_client_read() {
-        let server_key = fallback_next_key();
+        let server_key = next_session_key();
         let client_key = client_key();
         let frame = b"\x28\xb5\x2f\xfdzstd-frame-bytes";
         let (h1, h2) = calculate_model_hashes("cache:roundtrip", &server_key);

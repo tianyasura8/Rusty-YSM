@@ -214,10 +214,13 @@ Horizon payload 通道
 - 待补：真实服务端缓存 fixture 跑通 `ModelBundle` 解析（当前工程无 zstd 压缩器，解压 happy-path 留待联调）；`misc` 皮肤模型 fixture 与骨骼/纹理/片段数量核对放到 P3 联调。
 - 验收：离线重组一个完整模型包，几何骨骼数、纹理、动画片段与插件侧信息一致。
 
-### P3 传输接入与运行时装载
-- 在 Horizon 源码中定位 payload 通道收发入口，新增 mixin；会话事件写入 `CLOUD.models`。
-- 映射 S2C 4 选择（含 disabled、皮肤模型回退）；对接现有图集纹理槽。
-- 验收：本地 mock 服务端推送目录/分块/选择包后，远端 mob 显示对应模型；断连/退服状态清理正确。
+### P3 传输接入与运行时装载（engine 会话状态机已落地，运行时渲染对接留待联调）
+- `modernysm/session.rs`：客户端会话状态机。外层 1 加密容器按 key1/clientNextKey/公钥依次尝试解密；内层 01 握手收 key1、内层 3 目录入库、内层 5 分块收齐后做签名校验→缓存转码→解压→`ModelBundle` 登记；外层 4 选择包解析 entity/modelId/textureId/disabled 与 `misc/` 皮肤模型标记；外层 21 记录 entity/flags；出站 pong（内层 02，带 nextKey）、模型请求（内层 04）、版本上报（52）帧构造；`reset()` 清空密钥/目录/分块/缓存/选择。
+- `runtime.rs`：`MODERN` thread-local 会话；`modernysm_receive` 投递报文并回传出站帧，`modernysm_selection` 读取选择，`modernysm_reset` 断连清理。
+- `modernysm_net.rs` + `horizon-mixin.toml`：HEAD 注入 `remote::Game::handle_packet`，仅放行 `yes_steve_model:2_6_0` CustomPayload；其余包不改动。
+- 单测：会话 7 例（版本记录、握手 key1 与 pong 一次性、目录条目入库、皮肤模型选择、状态标志、坏缓存拒绝事件、reset 清理）；全 crate 74 通过，唯一既有失败为 `numeric_animation_interpolates`（动画插值快照问题，与本次无关）。
+- 待联调补齐：选择事件映射进 `CLOUD.models` 的 `Loaded` 槽位与图集纹理槽；entityId↔Horizon mob id 对齐；真实缓存 happy-path fixture；`handle_packet` 注入的绑定类型待 Horizon staged check 编译确认。
+- 验收（待 P5 真机）：mock 服务端推送目录/分块/选择包后远端 mob 显示模型；断连/退服状态清理正确。
 
 ### P4 动画与状态同步
 - S2C 21 动画标志切换额外片段；flying/health/food/输入/Molang 变量映射到 `motion`/`display_state` 或 `PlayerState`。

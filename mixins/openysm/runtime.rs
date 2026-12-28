@@ -145,6 +145,54 @@ pub fn sync_players(players: &std::collections::BTreeMap<u32,String>) {
 pub fn local_player(state: Option<LocalPlayer>) {
     LOCAL.with(|local| local.set(state));
 }
+
+thread_local! {
+    static MODERN: RefCell<openysm_runtime::modernysm::Session> =
+        RefCell::new(openysm_runtime::modernysm::Session::default());
+}
+
+/// Feeds one wrapped channel payload into the ModernYSM session and returns
+/// outbound frames the game layer should send back to the server.
+pub fn modernysm_receive(raw: &[u8]) -> Vec<Vec<u8>> {
+    MODERN.with(|state| {
+        let mut session = state.borrow_mut();
+        match session.handle_payload(raw, &Default::default()) {
+            Ok(events) => {
+                // Selections and bundles remain in the session for the render
+                // stage; rejected caches are surfaced here as diagnostics.
+                for event in events {
+                    if let openysm_runtime::modernysm::SessionEvent::ModelRejected {
+                        hash1,
+                        hash2,
+                        error,
+                    } = event
+                    {
+                        eprintln!("[openysm] model {hash1}/{hash2} rejected: {error}");
+                    }
+                }
+                let mut outbound = Vec::new();
+                if let Some(frame) = session.pong_frame() {
+                    outbound.push(frame);
+                }
+                outbound
+            }
+            Err(error) => {
+                eprintln!("[openysm] ModernYSM packet rejected: {error}");
+                Vec::new()
+            }
+        }
+    })
+}
+
+/// A stored model selection for an entity, if the session has one.
+pub fn modernysm_selection(entity: i32) -> Option<openysm_runtime::modernysm::Selection> {
+    MODERN.with(|state| state.borrow().selection(entity).cloned())
+}
+
+/// Clears session keys, catalog, in-flight chunks, bundles and selections.
+pub fn modernysm_reset() {
+    MODERN.with(|state| state.borrow_mut().reset());
+}
 fn load_clips(path: &std::path::Path) -> Option<openysm_runtime::ClipSet> {
     let result = std::fs::read(path).map_err(|e|e.to_string()).and_then(|bytes| {
         if bytes.len() > 64*1024*1024 {return Err("animation file size".into());}
